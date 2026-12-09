@@ -1,5 +1,6 @@
 /* global builder */
 
+self.importScripts('security.js');
 self.importScripts('builder.js');
 self.importScripts('context.js');
 self.importScripts('convert.js', 'urlFilters.js');
@@ -90,23 +91,29 @@ function find(callback) {
 }
 
 /* open each tab with a pre-defined delay */
-const delayOpen = tabs => {
+const delayOpen = (tabs, opts = {}) => {
   chrome.storage.local.get({
     multiple: true
   }, prefs => {
     if (prefs.multiple) {
-      return open(tabs.map(t => t.url), tabs.map(t => t.id));
+      return open(tabs.map(t => t.url), tabs.map(t => t.id), opts);
     }
     const tab = tabs.shift();
     if (tab) {
-      open([tab.url], [tab.id]);
-      window.setTimeout(delayOpen, delayOpen.timeout, tabs);
+      open([tab.url], [tab.id], opts);
+      window.setTimeout(delayOpen, delayOpen.timeout, tabs, opts);
     }
   });
 };
 delayOpen.timeoout = 1000;
 
-const open = (urls, closeIDs = []) => {
+const open = (urls, closeIDs = [], {allowFile = false, retried = false} = {}) => {
+  urls = urls.map(url => sanitizeURL(url, {allowFile})).filter(url => url);
+  if (urls.length === 0) {
+    notify('No valid URL to transfer. Only http:, https:, ftp:' +
+      (allowFile ? ', file:' : '') + ' URLs are supported');
+    return;
+  }
   chrome.storage.local.get({
     path: null,
     args: '',
@@ -119,6 +126,26 @@ const open = (urls, closeIDs = []) => {
     };
 
     const {command, args, options = {}} = builder.generate(os, prefs, prefs.args);
+
+    if (urls.some(url => cmdSafe(url) === false)) {
+      // cmd.exe expands %VAR% (and !VAR! with delayed expansion) while
+      // parsing, before quotes are processed; these URLs must not pass
+      // through a cmd.exe command line. Spawn the browser executable
+      // directly instead.
+      if (prefs.path) {
+        options.shell = false;
+      }
+      else if (retried) {
+        notify('Cannot find the Firefox executable. Please set the path on the options page');
+        chrome.runtime.openOptionsPage();
+        return;
+      }
+      else {
+        find(() => open(urls, closeIDs, {allowFile, retried: true}));
+        return;
+      }
+    }
+
     args.forEach((arg, n) => {
       if (arg === '&Expanded-URLs;') {
         args[n] = options.shell ? urls.map(s => `"${s}"`) : urls;
@@ -136,8 +163,8 @@ const open = (urls, closeIDs = []) => {
       if (os.mac === false && os.linux === false) {
         if (!prefs.path) {
           console.error(r);
-          if (r && r.code !== 0) {
-            find(() => open(urls, closeIDs));
+          if (r && r.code !== 0 && !retried) {
+            find(() => open(urls, closeIDs, {allowFile, retried: true}));
             return;
           }
         }
@@ -171,18 +198,34 @@ chrome.action.onClicked.addListener(async tab => {
   }).then(tabs => tabs.filter(t => t.url));
 
   if (tabs.length) {
-    open(tabs.map(t => t.url), tabs.map(t => t.id));
+    open(tabs.map(t => t.url), tabs.map(t => t.id), {allowFile: true});
   }
   else {
-    open([tab.url], [tab.id]);
+    open([tab.url], [tab.id], {allowFile: true});
   }
 });
 // message passing
-chrome.runtime.onMessage.addListener(({cmd, url}, sender) => {
-  if (cmd === 'open-in') {
-    open([url], [sender.tab.id]);
+chrome.runtime.onMessage.addListener((request, sender) => {
+  const {cmd} = request || {};
+  if (cmd === 'open-in' && typeof request.url === 'string' && sender.tab) {
+    const proceed = allowed => {
+      if (allowed) {
+        open([request.url], [sender.tab.id]);
+      }
+    };
+    // the redirect page is web-accessible; verify the one-time token that is
+    // embedded by the DNR rules before accepting its message
+    const redirectURL = chrome.runtime.getURL('/data/redirect/index.html');
+    if (sender.url && sender.url.startsWith(redirectURL)) {
+      chrome.storage.local.get({
+        'redirect-token': ''
+      }, prefs => proceed(!!prefs['redirect-token'] && request.token === prefs['redirect-token']));
+    }
+    else {
+      proceed(true);
+    }
   }
-  else if (cmd === 'close-me') {
+  else if (cmd === 'close-me' && sender.tab) {
     chrome.tabs.remove(sender.tab.id);
   }
 });

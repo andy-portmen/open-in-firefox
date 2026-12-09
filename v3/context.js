@@ -43,7 +43,7 @@
 }
 chrome.contextMenus.onClicked.addListener(({menuItemId, linkUrl, pageUrl, selectionText}) => {
   if (menuItemId === 'open-current') {
-    open([linkUrl || pageUrl], []);
+    open([linkUrl || pageUrl], [], {allowFile: true});
   }
   else if (menuItemId === 'open-text') {
     const links = [];
@@ -55,7 +55,7 @@ chrome.contextMenus.onClicked.addListener(({menuItemId, linkUrl, pageUrl, select
       delayOpen(links.map(url => ({
         url,
         id: undefined
-      })));
+      })), {allowFile: true});
     }
   }
   else if (menuItemId === 'open-call') {
@@ -64,14 +64,14 @@ chrome.contextMenus.onClicked.addListener(({menuItemId, linkUrl, pageUrl, select
     }, granted => granted && chrome.tabs.query({
       url: ['*://*/*'],
       currentWindow: true
-    }, delayOpen));
+    }, tabs => delayOpen(tabs, {allowFile: true})));
   }
   else if (menuItemId === 'open-all') {
     chrome.permissions.request({
       permissions: ['tabs']
     }, granted => granted && chrome.tabs.query({
       url: ['*://*/*']
-    }, delayOpen));
+    }, tabs => delayOpen(tabs, {allowFile: true})));
   }
   else {
     console.warn('command is not supported', menuItemId);
